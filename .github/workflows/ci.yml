@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        build_type: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Unit tests
+        run: ./build/iec104_tests --order rand --warn NoAssertions
+
+      - name: Generate demo trace + replay through the detector
+        run: |
+          ./build/generate_dataset /tmp/demo_trace.bin /tmp/demo_ground_truth.csv
+          ./build/iec104-replay /tmp/demo_trace.bin /tmp/demo_ground_truth.csv
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build (Debug, with Catch2 fetched)
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build --target iec104_tests
+      - name: Run tests under ASan + UBSan
+        run: ./build/iec104_tests
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t iec104-ics-ids .
+      - name: Smoke-test the image (generate a trace, replay it, score it)
+        run: |
+          docker run --rm --entrypoint /bin/sh iec104-ics-ids \
+            -c "./generate_dataset /tmp/t.bin /tmp/gt.csv && ./iec104-replay /tmp/t.bin /tmp/gt.csv"
+
+  benchmark-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure and build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target iec104_bench
+      - name: Run benchmarks (smoke -- just confirm they execute, no perf gate on shared CI runners)
+        run: ./build/iec104_bench --benchmark_min_time=0.1s
